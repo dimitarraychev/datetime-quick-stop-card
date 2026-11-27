@@ -6,10 +6,12 @@
  *   type: custom:datetime-quick-stop-card
  *   entity: input_datetime.living_room_ac_stop_time
  *   name: Stop In
- *   hours: [1, 2, 3]
+ *   durations: [30m, 1h, 2h, 3h]
  *   color: "#0A84FF"
  *   icon: mdi:clock-end
  */
+
+const VERSION = "0.2.0-beta";
 
 const pad = (n) => String(n).padStart(2, "0");
 
@@ -27,14 +29,34 @@ class DatetimeQuickStopCard extends HTMLElement {
     }
     this._config = {
       name: "Stop In",
-      hours: [1, 2, 3],
+      durations: ["30m", "1h", "2h", "3h"],
       icon: "mdi:clock-end",
       color: "#0A84FF",
       show_target: true,
       ...config,
     };
+    // `hours: [1,2,3]` from v1.0.0 still works
+    const raw = config.durations || (config.hours ? config.hours.map((h) => `${h}h`) : this._config.durations);
+    this._config.durations = raw.map((d) => this._parseDuration(d)).filter((d) => d.minutes > 0);
     this._built = false;
     if (this._hass) this._render();
+  }
+
+  // Accepts 30 (minutes), "30m", "1h", "1h30m", "1.5h"
+  _parseDuration(d) {
+    let minutes = 0;
+    if (typeof d === "number") minutes = d;
+    else {
+      const str = String(d).trim().toLowerCase();
+      const h = str.match(/([\d.]+)\s*h/);
+      const m = str.match(/([\d.]+)\s*m/);
+      if (h) minutes += parseFloat(h[1]) * 60;
+      if (m) minutes += parseFloat(m[1]);
+      if (!h && !m) minutes = parseFloat(str) || 0;
+    }
+    minutes = Math.round(minutes);
+    const label = minutes % 60 === 0 ? `${minutes / 60}h` : minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h${pad(minutes % 60)}`;
+    return { minutes, label };
   }
 
   set hass(hass) {
@@ -49,7 +71,7 @@ class DatetimeQuickStopCard extends HTMLElement {
   }
 
   static getStubConfig() {
-    return { entity: "input_datetime.living_room_ac_stop_time", hours: [1, 2, 3] };
+    return { entity: "input_datetime.living_room_ac_stop_time", durations: ["30m", "1h", "2h", "3h"] };
   }
 
   /* ---------- helpers ---------- */
@@ -70,11 +92,11 @@ class DatetimeQuickStopCard extends HTMLElement {
     return null;
   }
 
-  async _setIn(hours) {
+  async _setIn(minutes) {
     const st = this._hass.states[this._config.entity];
     if (!st) return;
     const a = st.attributes;
-    const d = new Date(Date.now() + hours * 3600 * 1000);
+    const d = new Date(Date.now() + minutes * 60 * 1000);
     const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
     const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
@@ -83,7 +105,7 @@ class DatetimeQuickStopCard extends HTMLElement {
     else if (a.has_time) data.time = time;
     else data.date = date;
 
-    this._busy = hours;
+    this._busy = minutes;
     this._update();
     try {
       await this._hass.callService("input_datetime", "set_datetime", data);
@@ -93,16 +115,11 @@ class DatetimeQuickStopCard extends HTMLElement {
     }
   }
 
-  _isActive(hours) {
+  _isActive(minutes) {
     const t = this._targetDate();
     if (!t) return false;
-    const expected = Date.now() + hours * 3600 * 1000;
-    // active if the stored time is within ~1 minute of the button's value
-    // measured from when it was pressed isn't known, so compare against
-    // the remaining time rounded to the nearest hour
     const remaining = t.getTime() - Date.now();
-    if (remaining <= 0) return false;
-    return Math.abs(remaining - hours * 3600 * 1000) < 60 * 1000 && expected > 0;
+    return remaining > 0 && Math.abs(remaining - minutes * 60 * 1000) < 60 * 1000;
   }
 
   _subtitle() {
@@ -218,11 +235,11 @@ class DatetimeQuickStopCard extends HTMLElement {
 
     this.shadowRoot.querySelector(".name").textContent = c.name;
     const controls = this.shadowRoot.querySelector(".controls");
-    c.hours.forEach((h) => {
+    c.durations.forEach((d) => {
       const b = document.createElement("button");
-      b.dataset.h = h;
-      b.textContent = `${h}h`;
-      b.addEventListener("click", () => this._setIn(h));
+      b.dataset.min = d.minutes;
+      b.textContent = d.label;
+      b.addEventListener("click", () => this._setIn(d.minutes));
       controls.appendChild(b);
     });
 
@@ -236,9 +253,9 @@ class DatetimeQuickStopCard extends HTMLElement {
     if (!this._built || !this._hass) return;
     this.shadowRoot.querySelector(".sub").textContent = this._subtitle();
     this.shadowRoot.querySelectorAll("button").forEach((b) => {
-      const h = Number(b.dataset.h);
-      b.classList.toggle("active", this._isActive(h));
-      b.classList.toggle("busy", this._busy === h);
+      const m = Number(b.dataset.min);
+      b.classList.toggle("active", this._isActive(m));
+      b.classList.toggle("busy", this._busy === m);
     });
   }
 
@@ -260,5 +277,11 @@ window.customCards = window.customCards || [];
 window.customCards.push({
   type: "datetime-quick-stop-card",
   name: "Datetime Quick Stop Card",
-  description: "One-tap buttons that set an input_datetime to now + N hours",
+  description: `One-tap buttons that set an input_datetime to now + a duration (v${VERSION})`,
 });
+
+console.info(
+  `%c DATETIME-QUICK-STOP-CARD %c v${VERSION} `,
+  "color:#fff;background:#0A84FF;font-weight:700;border-radius:3px 0 0 3px;padding:2px 4px",
+  "color:#0A84FF;background:#222;font-weight:700;border-radius:0 3px 3px 0;padding:2px 4px"
+);
